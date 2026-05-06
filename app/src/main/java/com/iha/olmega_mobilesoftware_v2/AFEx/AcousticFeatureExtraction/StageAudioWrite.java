@@ -6,6 +6,8 @@ import com.iha.olmega_mobilesoftware_v2.AFEx.Tools.AudioFileIO;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
@@ -30,6 +32,7 @@ public class StageAudioWrite extends Stage {
 
     public StageAudioWrite(HashMap parameter) {
         super(parameter);
+        Log.d(LOG, "----------> " + id + ": Constructor");
     }
 
     @Override
@@ -37,10 +40,12 @@ public class StageAudioWrite extends Stage {
         super.start();
     }
 
-
     void rebuffer() {
 
-        // we do not want rebuffering in a writer stage, just get the data and and pass it on.
+        // we do not want rebuffering in a writer stage, just get the data and pass it on.
+
+        Log.d(LOG, "----------> " + id + ": Start");
+
 
         boolean abort = false;
 
@@ -59,14 +64,46 @@ public class StageAudioWrite extends Stage {
             }
         }
 
-        if (io != null)
+        if (io != null) {
             io.closeDataOutStream();
+            stream = null;
+        }
 
         Log.d(LOG, id + ": Stopped consuming");
     }
 
-
     @Override
+    protected void process(float[][] data) {
+
+        ByteBuffer buffer = ByteBuffer.allocate(channels * data[0].length * 2);
+        buffer.order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < data[0].length; i++) {
+            for (int ch = 0; ch < channels; ch++) {
+                buffer.putShort((short) (data[ch][i] * 32767));
+            }
+        }
+
+        try {
+            if (stream == null) {
+                try {
+                    Log.d(LOG, "----------> " + timeFormat.format(Stage.startTime));
+                    io = new AudioFileIO("cache_" + timeFormat.format(Stage.startTime));
+                    stream = io.openDataOutStream(
+                            samplingrate,
+                            channels,
+                            16,
+                            true);
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+            stream.write(buffer.array());
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    /*@Override
     protected void process(float[][] buffer) {
         if (io == null && Stage.startTime != null) {
             io = new AudioFileIO("cache_" + timeFormat.format(Stage.startTime));
@@ -107,6 +144,6 @@ public class StageAudioWrite extends Stage {
                 }
             }
         }
-    }
+    }*/
 
 }

@@ -54,7 +54,7 @@ public class StageFeatureWrite extends Stage {
     private int nFeatures;
     private int blockCount;
     private int bufferSize;
-    protected int mySamplingRate; // nedded because subsampling
+    protected int mySamplingRate; // needed because subsampling (?)
 
     private int hopDuration;
     private int[] relTimestamp;
@@ -90,8 +90,9 @@ public class StageFeatureWrite extends Stage {
     }
 
     @Override
-    void start(){
+    void start() {
         calibValuesReadingDone = false;
+        passthrough = inStage.passthrough;
         inStage_hopSizeOut = inStage.hopSizeOut;
         inStage_blockSizeOut = inStage.blockSizeOut;
         //startTime = Stage.startTime;
@@ -101,7 +102,7 @@ public class StageFeatureWrite extends Stage {
         super.start();
     }
 
-    void startWithoutThread(){
+    void startWithoutThread() {
         calibValuesReadingDone = false;
         inStage_hopSizeOut = inStage.hopSizeOut;
         inStage_blockSizeOut = inStage.blockSizeOut;
@@ -117,20 +118,32 @@ public class StageFeatureWrite extends Stage {
     }
 
     void rebuffer() {
-        // we do not want rebuffering in a writer stage, just get the data and and pass it on.
+        // we do not want rebuffering in a writer stage, just get the data and pass it on.
         boolean abort = false;
         Log.d(LOG, "----------> " + id + ": Start processing");
         while (!Thread.currentThread().isInterrupted() & !abort) {
             if (hasInQueue()) {
                 float[][] data = receive();
                 if (data != null) {
-                    process(data);
+                    // we never want to write passed through data, as this should take place in its own
+                    // writer instance. if passthrough is enabled, the last channel contains the
+                    // feature data, so this is copied to a new array and then processed/written. the
+                    // array format has to be handled properly in the stage that packages the data, e.g.
+                    // the VAD stage.
+                    if (passthrough) {
+                        float[][] tmp = new float[1][];
+                        tmp[0] = data[data.length - 1].clone();
+                        process(tmp);
+                    } else {
+                        process(data);
+                    }
                 } else {
                     abort = true;
                 }
             }
         }
         closeFeatureFile();
+        startTime = null;
         Log.d(LOG, id + ": Stopped consuming");
     }
 
@@ -139,6 +152,7 @@ public class StageFeatureWrite extends Stage {
     }
 
     private void openFeatureFile() {
+
         File directory = new File(AudioFileIO.FEATURE_FOLDER);
         if (!directory.exists()) {
             directory.mkdir();
@@ -146,7 +160,7 @@ public class StageFeatureWrite extends Stage {
         if (featureRAF != null) {
             closeFeatureFile();
         }
-        if (startTime == null) {
+        if (startTime == null || currentTime == null) {
             startTime = Stage.startTime;
             currentTime = startTime;
         }
@@ -167,6 +181,7 @@ public class StageFeatureWrite extends Stage {
                     }
                     calibValuesReadingDone = true;
                 }
+
                 featureFile = new File(directory + "/" + feature + "_" + timestamp + EXTENSION);
                 LogIHAB.log("openFeatureFile: " + feature + "_" + timestamp + EXTENSION);
                 //featureFile = new File(directory + "/" + feature + "_" + timeFormat.format(Instant.now()) + EXTENSION);

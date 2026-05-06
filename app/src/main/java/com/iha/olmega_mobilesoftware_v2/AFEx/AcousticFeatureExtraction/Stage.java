@@ -24,11 +24,11 @@ abstract class Stage extends TreeSet {
     static Context context;
     static boolean WriteDataToStorage = true;
 
-    final int timeout = 2000; // in ms, wait this long to receive data before stopping a stage.
+    final int timeout = 3000; // in ms, wait this long to receive data before stopping a stage.
 
     static Instant startTime = null;
-    static int samplingrate;
-    static int channels;
+    static int samplingrate = 16000;
+    static int channels = 1;
 
     boolean hasInput = true; // default mode, use false to bypass receive() & rebuffer()
 
@@ -42,6 +42,7 @@ abstract class Stage extends TreeSet {
 
     // params to set via constructor
     int id, blockSize, hopSize, blockSizeOut, hopSizeOut;
+    boolean passthrough;
 
     public Stage(HashMap parameter) {
         if (!parameter.isEmpty()) {
@@ -68,6 +69,16 @@ abstract class Stage extends TreeSet {
                 hopSizeOut = hopSize;
             else
                 hopSizeOut = Integer.parseInt((String) parameter.get("hopout"));
+
+            // passthrough sends the audio data along with the corresponding corresponding results to enable
+            // conditional processing in attached stages. this needs to be implemented in the specific stage
+            // by setting up the output array accordingly. the feature data needs to be in the last array.
+            // StageFeatureWrite will get that value from the incoming stage and if set, omits everything
+            // but the last array to prevent writing passed through data.
+            if (parameter.get("passthrough") == null)
+                passthrough = false;
+            else
+                passthrough = Boolean.parseBoolean((String) parameter.get("passthrough"));
         }
     }
 
@@ -91,6 +102,9 @@ abstract class Stage extends TreeSet {
         thread.start();
 
         // call start() of attached consumer
+        // TODO: this is a problem, since a producing stage can take too long to initialise which
+        // may lead to stageTime not being set which results in very bogus null pointer exceptions...
+        // do this in the producing Stage instead....
         for (Stage consumer : consumerSet) {
             consumer.start();
         }
@@ -109,7 +123,6 @@ abstract class Stage extends TreeSet {
 
         boolean abort = false;
         int samples = 0;
-        int channels = 2;
         float[][] buffer = new float[channels][blockSize];
 
         Log.d(LOG, id + ": Start processing");

@@ -40,20 +40,15 @@ import android.view.WindowInsetsController;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.iha.olmega_mobilesoftware_v2.AFEx.AcousticFeatureExtraction.StageRFCOMM;
 import com.iha.olmega_mobilesoftware_v2.Core.FileIO;
 import com.iha.olmega_mobilesoftware_v2.Core.LogIHAB;
 import com.iha.olmega_mobilesoftware_v2.Questionnaire.QuestionnaireActivity;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.PrintWriter;
-import java.io.StringWriter;
-import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -90,10 +85,16 @@ public class MainActivity extends AppCompatActivity {
     private int neccessaryPermissionsIdx = 0;
     private boolean isLocked = false;
     private QuestionnaireMotivation questionnaireMotivation = QuestionnaireMotivation.manual;
-    private Vibrator vibrator;
+    private Vibrator vibratorQuest;
+    private Vibrator vibratorUSB;
+    private boolean vibratorActive = true;
     private long automaticQuestTimer = Long.MIN_VALUE;
+    private long eventQuestTimeout = 60 * 60; // seconds, i.e. 1h.
+    private long eventQuestTimer = System.currentTimeMillis() / 1000;
+    private long deviceNotFoundTimer = 30;
     private boolean wifiActivated = false, AppClosed = true;
-    private boolean questionaireEnabled = false;
+    private boolean questionnaireEnabled = false;
+    private int questionnaireReminders = 3;
     private States profileState = States.undefined;
 
     private static Context context;
@@ -198,9 +199,9 @@ public class MainActivity extends AppCompatActivity {
         public boolean onTouch(View view, MotionEvent motionEvent) {
             switch (motionEvent.getAction()) {
                 case MotionEvent.ACTION_DOWN:
-                    if (!questionaireEnabled && profileState == States.connecting)
+                    if (!questionnaireEnabled && profileState == States.connecting)
                         timerLongClick.start();
-                    else if (questionaireEnabled)
+                    else if (questionnaireEnabled)
                         startQuestionnaire();
                     break;
                 case MotionEvent.ACTION_UP:
@@ -210,14 +211,15 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
         // Timer enabling long click for user access to preferences menu
-        private long durationLongClick = 2 * 1000;
+        private long durationLongClick = 5 * 1000;
+
         private CountDownTimer timerLongClick = new CountDownTimer(durationLongClick, 200) {
             @Override
             public void onTick(long l) {}
 
             @Override
             public void onFinish() {
-                if (!questionaireEnabled && profileState == States.connecting) {
+                if (!questionnaireEnabled && profileState == States.connecting) {
                     Toast.makeText(MainActivity.this, "Restarting App...", Toast.LENGTH_SHORT).show();
                     BluetoothAdapter mBluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
                     if (mBluetoothAdapter.isEnabled())
@@ -261,21 +263,36 @@ public class MainActivity extends AppCompatActivity {
                     else
                         findViewById(R.id.Action_Wifi).setVisibility(View.VISIBLE);
                 }
-                if (isLocked == false && questionnaireMotivation == QuestionnaireMotivation.auto && controlService.Status().getCurentActivity() == ActiviyRequestCode.MainActivity) {
-                    if (automaticQuestTimer <= 0)
-                        automaticQuestTimer = 30 * 60;
-                    if (automaticQuestTimer > (30 * 60 - controlService.Status().Preferences().vibrationDuration()) && controlService.Status().Preferences().silentAlarmActive == false) {
-                        vibrator.vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE));
-                        LogIHAB.log("Vibration: 500");
+                if (isLocked == false &&
+                        (questionnaireMotivation == QuestionnaireMotivation.auto || questionnaireMotivation == QuestionnaireMotivation.event) &&
+                        controlService.Status().getCurentActivity() == ActivityRequestCode.MainActivity) {
+                    if (automaticQuestTimer <= 0 && questionnaireReminders >= 0) {   // if timer is up,
+                        automaticQuestTimer = 15 * 60;  // set to 15 minutes until next reminders
+                        questionnaireReminders -= 1;    // update reminders left
                     }
-                    TextView tempView = findViewById(R.id.InfoTextView);
-                    if (tempView.getCurrentTextColor() == ContextCompat.getColor(getApplicationContext(), R.color.colorPrimary))
-                        setInfoTextView(true);
-                    else
-                        setInfoTextView(false);
-                    automaticQuestTimer = automaticQuestTimer - 1;
+                    if (questionnaireReminders >= 0) {  // only continue if there are reminders left
+                        // vibrate for 30 seconds after resetting timer above (15*60 - 29*30 = 900 - 870 = 30)
+                        if (automaticQuestTimer >= 29 * 30 && controlService.Status().Preferences().silentAlarmActive == false) {
+                            vibratorQuest.vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE));
+                            LogIHAB.log("Vibration: 500");
+                        }
+                        TextView tempView = findViewById(R.id.InfoTextView);
+                        if (tempView.getCurrentTextColor() == ContextCompat.getColor(getApplicationContext(), R.color.colorPrimary))
+                            setInfoTextView(true);
+                        else
+                            setInfoTextView(false);
+                        automaticQuestTimer = automaticQuestTimer - 1;
+                    } else {
+                        // reset questionnaire-related variables
+                        LogIHAB.log("No questionnaire started after 3 reminders, resetting timers");
+                        controlService.Status().ResetAutomaticQuestionaireTimer();
+                        automaticQuestTimer = Long.MIN_VALUE;
+                        questionnaireMotivation = QuestionnaireMotivation.manual;
+                        questionnaireReminders = 3;
+                    }
                 } else
                     setInfoTextView(false);
+
                 dateTimeHandler.postDelayed(this, 1000);
             }
         }, 0);
@@ -290,7 +307,8 @@ public class MainActivity extends AppCompatActivity {
             AppClosed = false;
         }
         checkPermission();
-        vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        vibratorQuest = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        vibratorUSB = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         // create necessary files
         if (!com.iha.olmega_mobilesoftware_v2.Preferences.UdaterSettings.exists()) {
             try {
@@ -307,7 +325,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
-        if (controlService != null && controlService.Status() != null && controlService.Status().getCurentActivity() == ActiviyRequestCode.MainActivity) {
+        if (controlService != null && controlService.Status() != null && controlService.Status().getCurentActivity() == ActivityRequestCode.MainActivity) {
             LogIHAB.log("   AppClosed");
             AppClosed = true;
         }
@@ -335,9 +353,14 @@ public class MainActivity extends AppCompatActivity {
             }
             if (!SystemStatus.AFExConfigFolder.exists())
                 SystemStatus.AFExConfigFolder.mkdirs();
-            int[] fileListIn = {R.raw.example_mic_in_speaker_out, R.raw.example_rfcomm_in_audio_out, R.raw.example_standalone, R.raw.rfcomm};
-            String[] fileListOut = {"example_mic_in_speaker_out.xml", "example_rfcomm_in_audio_out.xml", "standalone.xml", "rfcomm.xml"};
-            if (SystemStatus.AFExConfigFolder.listFiles() == null || SystemStatus.AFExConfigFolder.listFiles().length == 0) {
+            int[] fileListIn = {
+                    R.raw.imfit,
+                    R.raw.imfit_rundgang};
+            String[] fileListOut = {
+                    "imfit.xml",
+                    "imfit_rundgang.xml"};
+            // always rewrite configurations
+            //if (SystemStatus.AFExConfigFolder.listFiles() == null || SystemStatus.AFExConfigFolder.listFiles().length == 0) {
                 try {
                     for (int idx = 0; idx < fileListIn.length; idx++) {
                         File file = new File(SystemStatus.AFExConfigFolder.getAbsolutePath() + File.separator + fileListOut[idx]);
@@ -351,7 +374,8 @@ public class MainActivity extends AppCompatActivity {
                     }
                 } catch (IOException e) {
                 }
-            }
+            //}
+            /*
             else if (BuildConfig.VERSION_NAME == "2.0beta48") {
                 try {
                     for (int idx = 0; idx < fileListOut.length; idx++) {
@@ -371,7 +395,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                 } catch (IOException e) {
                 }
-            }
+            }*/
             new FileIO().scanQuestOptions();
             MainActivity.this.doBindService();
         }
@@ -384,7 +408,7 @@ public class MainActivity extends AppCompatActivity {
                 if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                     checkPermission();
                 } else {
-                    Toast.makeText(this, "All Permissions must be granted", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "All Permissions must be granted: " + permissions.toString(), Toast.LENGTH_LONG).show();
                     this.finish();
                 }
                 return;
@@ -413,7 +437,7 @@ public class MainActivity extends AppCompatActivity {
         TextView InfoTextView = findViewById(R.id.InfoTextView);
         if (controlService != null && InfoTextView.isEnabled() && isLocked == false) {
             isLocked = true;
-            controlService.Status().setActiveActivity(ActiviyRequestCode.QuestionnaireActivity);
+            controlService.Status().setActiveActivity(ActivityRequestCode.QuestionnaireActivity);
             automaticQuestTimer = Long.MIN_VALUE;
             setInfoTextView(false);
             InfoTextView.setText(R.string.pleaseWait);
@@ -425,8 +449,7 @@ public class MainActivity extends AppCompatActivity {
             QuestionaireIntent.putExtra("motivation", questionnaireMotivation.toString());
             QuestionaireIntent.putExtra("isQuestionnaireCancelable", controlService.Status().Preferences().isQuestionnaireCancelable());
             questionnaireMotivation = QuestionnaireMotivation.manual;
-            automaticQuestTimer = Long.MIN_VALUE;
-            startActivityForResult(QuestionaireIntent, ActiviyRequestCode.QuestionnaireActivity.ordinal());
+            startActivityForResult(QuestionaireIntent, ActivityRequestCode.QuestionnaireActivity.ordinal());
         }
         else if (controlService == null)
             LogIHAB.log("startQuestionnaire()");
@@ -451,8 +474,17 @@ public class MainActivity extends AppCompatActivity {
         lockUntilResumeComplete.postDelayed(new Runnable() {
             public synchronized void run() {
                 if (controlService != null) {
-                    controlService.Status().setActiveActivity(ActiviyRequestCode.MainActivity);
+                    controlService.Status().setActiveActivity(ActivityRequestCode.MainActivity);
                     isLocked = false;
+                    // Notify waiting stages/services that MainActivity is now foreground and service ready
+                    try {
+                        Intent fg = new Intent("AppForeground");
+                        fg.setPackage(getPackageName());
+                        sendBroadcast(fg);
+                        Log.d(TAG, "AppForeground broadcast sent from onResume (after service ready)");
+                    } catch (Exception e) {
+                        Log.w(TAG, "Failed to send AppForeground broadcast: " + e.getMessage());
+                    }
                 }
                 else
                     lockUntilResumeComplete.postDelayed(this, 10);
@@ -470,7 +502,7 @@ public class MainActivity extends AppCompatActivity {
                 findViewById(R.id.Action_Wifi).setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        Toast.makeText(MainActivity.this, "Warning: Wifi should be disabled for optimal data transmission!", Toast.LENGTH_LONG).show();
+                        Toast.makeText(MainActivity.this, "Warning: Wifi should be disabled!", Toast.LENGTH_LONG).show();
                     }
                 });
             } else
@@ -502,30 +534,30 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateDisableVibration() {
         if (controlService.Status().Preferences().silentAlarmActive == false) {
-            findViewById(R.id.disableVibration).setBackgroundColor(ContextCompat.getColor(this, R.color.lighterGray));
+            findViewById(R.id.disableVibration).setBackgroundResource(R.color.lighterGray);
         }
         else {
-            findViewById(R.id.disableVibration).setBackgroundColor(ContextCompat.getColor(this, R.color.colorAccent));
+            findViewById(R.id.disableVibration).setBackgroundResource(R.color.colorAccent);
         }
     }
 
     private void showPreferences(boolean show) {
         if (show && isLocked == false) {
             isLocked = true;
-            controlService.Status().setActiveActivity(ActiviyRequestCode.PreferencesActivity);
+            controlService.Status().setActiveActivity(ActivityRequestCode.PreferencesActivity);
             TextView InfoTextView = findViewById(R.id.InfoTextView);
             setInfoTextView(false);
             InfoTextView.setText(R.string.pleaseWait);
             Intent intent = new Intent(controlService, PreferencesActivity.class);
             intent.putExtra("isDeviceOwner", controlService.Status().Preferences().isDeviceOwner);
-            startActivityForResult(intent, ActiviyRequestCode.PreferencesActivity.ordinal());
+            startActivityForResult(intent, ActivityRequestCode.PreferencesActivity.ordinal());
         }
     }
 
     private void createHelpScreen() {
         if (isLocked == false) {
             isLocked = true;
-            controlService.Status().setActiveActivity(ActiviyRequestCode.HelpActiviy);
+            controlService.Status().setActiveActivity(ActivityRequestCode.HelpActiviy);
             TextView InfoTextView = findViewById(R.id.InfoTextView);
             setInfoTextView(false);
             InfoTextView.setText(R.string.pleaseWait);
@@ -617,93 +649,18 @@ public class MainActivity extends AppCompatActivity {
             checkWifi();
             controlService.Status().writePreferencesToLog();
             controlService.Status().setSystemStatusListener(new SystemStatus.SystemStatusListener() {
-                public void setAcitivyStates(AcitivyStates acitivyStates) {
-                    SharedPreferences prefs = getSharedPreferences("olMEGA_MobileSoftware_V2", Context.MODE_PRIVATE );
-                    TextView InfoTextView = (TextView) findViewById(R.id.InfoTextView);
-                    if (controlService.Status().Preferences().allowSilentAlarm() == false && findViewById(R.id.disableVibration).getVisibility() != View.GONE) {
-                        findViewById(R.id.disableVibration).setVisibility(View.GONE);
-                        if (controlService.Status().Preferences().silentAlarmActive == true) {
-                            controlService.Status().Preferences().silentAlarmActive = false;
-                            updateDisableVibration();
-                        }
-                    }
-                    if (acitivyStates.isCharging && (controlService.Status().Preferences().usbCutsConnection() || controlService.Status().Preferences().usbCutsDataStorage())) {
-                        if (QuestionnaireActivity.thisAppCompatActivity != null)
-                            QuestionnaireActivity.thisAppCompatActivity.finish();
-                        findViewById(R.id.MainWindow).setBackgroundColor(getResources().getColor(R.color.gray_400, getTheme()));
-                    }
-                    else {
-                        if (acitivyStates.isCharging == false && acitivyStates.lastChargingState == true && (controlService.Status().Preferences().usbCutsConnection() || controlService.Status().Preferences().usbCutsDataStorage())) {
-                            SharedPreferences.Editor editor = prefs.edit();
-                            editor.putLong("AppRestartForFailedConnection", System.currentTimeMillis());
-                            editor.commit();
-                        }
-                        findViewById(R.id.MainWindow).setBackgroundColor(getResources().getColor(R.color.BackgroundColor, getTheme()));
-                    }
-                    findViewById(R.id.Layout_CalibrationValues).setVisibility((acitivyStates.showCalibrationValuesError ? 0 : 1) * 8);
-                    findViewById(R.id.charging).setVisibility((acitivyStates.isCharging ? 0 : 1) * 8);
-                    InfoTextView.setText(acitivyStates.InfoText);
-                    questionaireEnabled = acitivyStates.questionaireEnabled;
-                    if (questionaireEnabled && controlService.Status().Preferences().allowSilentAlarm() && findViewById(R.id.disableVibration).getVisibility() != View.VISIBLE)
-                        findViewById(R.id.disableVibration).setVisibility(View.VISIBLE);
-                    if (controlService.Status().Preferences().isAdmin())
-                        findViewById(R.id.logo).setBackgroundResource(R.color.BatteryGreen);
-                    else if (controlService.Status().Preferences().configHasErrors)
-                        findViewById(R.id.logo).setBackgroundResource(R.color.design_default_color_error);
-                    else
-                        findViewById(R.id.logo).setBackgroundResource(R.color.lighterGray);
-                    View battery_bottom = findViewById(R.id.battery_bottom);
-                    switch (acitivyStates.BatteryState) {
-                        case Normal:
-                            battery_bottom.setBackgroundColor(ContextCompat.getColor(getApplicationContext(), R.color.BatteryGreen));
-                            break;
-                        case Warning:
-                            battery_bottom.setBackgroundColor(ContextCompat.getColor(getApplicationContext(), R.color.BatteryYellow));
-                            break;
-                        case Critical:
-                            battery_bottom.setBackgroundColor(ContextCompat.getColor(getApplicationContext(), R.color.JadeRed));
-                            break;
-                    }
-                    // Batterie Level
-                    ViewGroup.LayoutParams battery_bottomParams = findViewById(R.id.battery_bottom).getLayoutParams();
-                    battery_bottomParams.height = (int) (findViewById(R.id.BatterieView).getHeight() * (acitivyStates.batteryLevel / 100));
-                    battery_bottom.setLayoutParams(battery_bottomParams);
-
-                    View battery_top = findViewById(R.id.battery_top);
-                    ViewGroup.LayoutParams battery_topParams = battery_top.getLayoutParams();
-                    battery_topParams.height = (int) (findViewById(R.id.BatterieView).getHeight() * (1 - acitivyStates.batteryLevel / 100));
-                    battery_top.setLayoutParams(battery_topParams);
-
-                    profileState = acitivyStates.profileState;
-                    long AppRestartForFailedConnection = prefs.getLong("AppRestartForFailedConnection", System.currentTimeMillis());
-                    if (acitivyStates.profileState == States.restart) {
-                        LogIHAB.log("App Restarts because of Connection Issues");
-                        BluetoothAdapter mBluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
-                        if (mBluetoothAdapter.isEnabled())
-                            mBluetoothAdapter.disable();
-                        final PackageManager pm = MainActivity.this.getPackageManager();
-                        final Intent intent = pm.getLaunchIntentForPackage(MainActivity.this.getPackageName());
-                        MainActivity.this.finishAffinity(); // Finishes all activities.
-                        MainActivity.this.startActivity(intent);    // Start the launch activity
-                        System.exit(0);    // System finishes and automatically relaunches us.
-                    }
-                    else if (acitivyStates.profileState == States.connected) {
-                        if (AppRestartForFailedConnection < System.currentTimeMillis()) {
-                            SharedPreferences.Editor editor = prefs.edit();
-                            editor.putLong("AppRestartForFailedConnection", System.currentTimeMillis() + 10 * 1000);
-                            editor.commit();
-                        }
-                        findViewById(R.id.Action_Record).setBackgroundTintList(ColorStateList.valueOf(ResourcesCompat.getColor(getResources(), R.color.PhantomDarkBlue, null)));
-                    }
-                    else {
-                        if (profileState == States.connecting && controlService.Status().Preferences().timeoutForTransmitterNotFoundMessage() > 0 && System.currentTimeMillis() - AppRestartForFailedConnection >= Math.max(1, controlService.Status().Preferences().timeoutForTransmitterNotFoundMessage() * 1000 * 60) && !InfoTextView.getText().toString().contains(context.getResources().getText(R.string.TransmitterNotFound)))
-                            InfoTextView.setText(InfoTextView.getText() + "\n\n" + context.getResources().getText(R.string.TransmitterNotFound));
-                        findViewById(R.id.Action_Record).setBackgroundTintList(ColorStateList.valueOf(ResourcesCompat.getColor(getResources(), R.color.JadeGray, null)));
-                    }
+                public void setAcitivyStates(ActivityStates activityStates) {
+                    // Delegate to MainActivity method which runs on UI thread
+                    applyActivityStates(activityStates);
                 }
 
                 public void updateAutomaticQuestionnaireTimer(String Message, long TimeRemaining) {
                     TextView NextQuestTextView = findViewById(R.id.nextQuestTextView);
+                    // do nothing on event, i.e. don't display remaining time and keep motivation for event and do not set to auto after timer runs out.
+                    if (questionnaireMotivation == QuestionnaireMotivation.event) {
+                        NextQuestTextView.setText("");
+                        return;
+                    }
                     if (TimeRemaining > 0)
                         NextQuestTextView.setText(Message);
                     else
@@ -723,17 +680,167 @@ public class MainActivity extends AppCompatActivity {
 
     };
 
+    // Central method to apply activity state updates to the UI. Safe to call from any thread.
+    private void applyActivityStates(final ActivityStates activityStates) {
+        if (activityStates == null) return;
+        runOnUiThread(() -> {
+            try {
+                SharedPreferences prefs = getSharedPreferences("olMEGA_MobileSoftware_V2", Context.MODE_PRIVATE );
+                TextView InfoTextView = (TextView) findViewById(R.id.InfoTextView);
+                if (controlService != null && controlService.Status() != null) {
+                    if (controlService.Status().Preferences().allowSilentAlarm() == false && findViewById(R.id.disableVibration).getVisibility() != View.GONE) {
+                        findViewById(R.id.disableVibration).setVisibility(View.GONE);
+                        if (controlService.Status().Preferences().silentAlarmActive == true) {
+                            controlService.Status().Preferences().silentAlarmActive = false;
+                            updateDisableVibration();
+                        }
+                    }
+                }
+                if (activityStates.isCharging && (controlService != null && controlService.Status().Preferences().usbCutsConnection() || (controlService != null && controlService.Status().Preferences().usbCutsDataStorage()))) {
+                    if (QuestionnaireActivity.thisAppCompatActivity != null)
+                        QuestionnaireActivity.thisAppCompatActivity.finish();
+                    findViewById(R.id.MainWindow).setBackgroundColor(getResources().getColor(R.color.gray_400, getTheme()));
+                }
+                else {
+                    if (activityStates.isCharging == false && activityStates.lastChargingState == true && (controlService != null && (controlService.Status().Preferences().usbCutsConnection() || controlService.Status().Preferences().usbCutsDataStorage()))) {
+                        SharedPreferences.Editor editor = prefs.edit();
+                        editor.putLong("AppRestartForFailedConnection", System.currentTimeMillis());
+                        editor.commit();
+                    }
+                    findViewById(R.id.MainWindow).setBackgroundColor(getResources().getColor(R.color.BackgroundColor, getTheme()));
+                }
+                // start Questionnaire based on (acoustic) event
+                if (activityStates.startEventQuestionnaire) {
+                    activityStates.startEventQuestionnaire = false;
+                    Log.d("EVENT", "Event-based Questionnaire requested");
+                    // check automatic timer, trigger event questionnaire only if timer <= auto.interval/2
+                    if (((controlService.Status().GetAutomaticQuestionaireTimer() - System.currentTimeMillis()) / 1000)
+                            <= (controlService.Status().GetAutomaticQuestionaireTimerInterval() / 2)) {
+                        questionnaireMotivation = QuestionnaireMotivation.event;
+                        //startQuestionnaire(); // DO not start the Questionnaire, but unlock, bring activity back to front so the user can start the q. see SystemStatus.java:350
+                        controlService.startMainActivity(true);
+                        Log.d("EVENT", "Event-based Questionnaire triggered");
+                        LogIHAB.log("Event-based Questionnaire triggered");
+                    } else {
+                        Log.d("EVENT", "timeout active, no Questionnaire started");
+                        LogIHAB.log("Event-based Questionnaire triggered with timeout active");
+                    }
+                }
+                findViewById(R.id.Layout_CalibrationValues).setVisibility((activityStates.showCalibrationValuesError ? 0 : 1) * 8);
+                findViewById(R.id.charging).setVisibility((activityStates.isCharging ? 0 : 1) * 8);
+                InfoTextView.setText(activityStates.InfoText);
+                questionnaireEnabled = activityStates.questionaireEnabled;
+                if (questionnaireEnabled && controlService != null && controlService.Status().Preferences().allowSilentAlarm() && findViewById(R.id.disableVibration).getVisibility() != View.VISIBLE)
+                    findViewById(R.id.disableVibration).setVisibility(View.VISIBLE);
+                if (controlService != null && controlService.Status().Preferences().isAdmin())
+                    findViewById(R.id.logo).setBackgroundResource(R.color.BatteryGreen);
+                else if (controlService != null && controlService.Status().Preferences().configHasErrors)
+                    findViewById(R.id.logo).setBackgroundResource(R.color.design_default_color_error);
+                else
+                    findViewById(R.id.logo).setBackgroundResource(R.color.lighterGray);
+                View battery_bottom = findViewById(R.id.battery_bottom);
+                switch (activityStates.BatteryState) {
+                    case Normal:
+                        battery_bottom.setBackgroundColor(ContextCompat.getColor(getApplicationContext(), R.color.BatteryGreen));
+                        break;
+                    case Warning:
+                        battery_bottom.setBackgroundColor(ContextCompat.getColor(getApplicationContext(), R.color.BatteryYellow));
+                        break;
+                    case Critical:
+                        battery_bottom.setBackgroundColor(ContextCompat.getColor(getApplicationContext(), R.color.JadeRed));
+                        break;
+                }
+                // Batterie Level
+                ViewGroup.LayoutParams battery_bottomParams = findViewById(R.id.battery_bottom).getLayoutParams();
+                battery_bottomParams.height = (int) (findViewById(R.id.BatterieView).getHeight() * (activityStates.batteryLevel / 100));
+                battery_bottom.setLayoutParams(battery_bottomParams);
+
+                View battery_top = findViewById(R.id.battery_top);
+                ViewGroup.LayoutParams battery_topParams = battery_top.getLayoutParams();
+                battery_topParams.height = (int) (findViewById(R.id.BatterieView).getHeight() * (1 - activityStates.batteryLevel / 100));
+                battery_top.setLayoutParams(battery_topParams);
+
+                profileState = activityStates.profileState;
+                long AppRestartForFailedConnection = prefs.getLong("AppRestartForFailedConnection", System.currentTimeMillis());
+                if (activityStates.profileState == States.restart) {
+                    LogIHAB.log("App Restarts because of Connection Issues");
+                    BluetoothAdapter mBluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
+                    if (mBluetoothAdapter.isEnabled())
+                        mBluetoothAdapter.disable();
+                    final PackageManager pm = MainActivity.this.getPackageManager();
+                    final Intent intent = pm.getLaunchIntentForPackage(MainActivity.this.getPackageName());
+                    MainActivity.this.finishAffinity(); // Finishes all activities.
+                    MainActivity.this.startActivity(intent);    // Start the launch activity
+                    System.exit(0);    // System finishes and automatically relaunches us.
+                }
+                else if (activityStates.profileState == States.connected) {
+                    if (AppRestartForFailedConnection < System.currentTimeMillis()) {
+                        SharedPreferences.Editor editor = prefs.edit();
+                        editor.putLong("AppRestartForFailedConnection", System.currentTimeMillis() + 10 * 1000);
+                        editor.commit();
+                    }
+                    findViewById(R.id.Action_Record).setBackgroundTintList(ColorStateList.valueOf(ResourcesCompat.getColor(getResources(), R.color.PhantomDarkBlue, null)));
+                }
+                else {
+                    if (profileState == States.connecting && controlService != null && controlService.Status().Preferences().timeoutForTransmitterNotFoundMessage() > 0 && System.currentTimeMillis() - AppRestartForFailedConnection >= Math.max(1, controlService.Status().Preferences().timeoutForTransmitterNotFoundMessage() * 1000 * 60) && !InfoTextView.getText().toString().contains(context.getResources().getText(R.string.TransmitterNotFound)))
+                        InfoTextView.setText(InfoTextView.getText() + "\n\n" + context.getResources().getText(R.string.TransmitterNotFound));
+                    findViewById(R.id.Action_Record).setBackgroundTintList(ColorStateList.valueOf(ResourcesCompat.getColor(getResources(), R.color.JadeGray, null)));
+                }
+                if (activityStates.profileState == States.usb_no_device && !activityStates.isCharging) {
+                    if (vibratorActive) {
+                        long[] pattern = new long[]{
+                                0,
+                                400,
+                                300,
+                                400,
+                                300,
+                                400,
+                                300,
+                                400,
+                                300,
+                                400,
+                                300,
+                                400,
+                                300,
+                                400,
+                                300,
+                                400,
+                                300,
+                                400,
+                                300,
+                                400,
+                                300,
+                        };
+                        vibratorUSB.vibrate(VibrationEffect.createWaveform(pattern, -1));
+                        // only once, until connected
+                        vibratorActive = false;
+
+                    }
+                }
+                if (activityStates.profileState == States.connected) {
+                    if (vibratorUSB != null) {
+                        vibratorUSB.cancel();
+                    }
+                    vibratorActive = true;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "applyActivityStates failed: " + e.getMessage());
+            }
+        });
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (controlService != null) {
-            if (requestCode == ActiviyRequestCode.PreferencesActivity.ordinal()) {
+            if (requestCode == ActivityRequestCode.PreferencesActivity.ordinal()) {
                 SharedPreferences prefs = context.getSharedPreferences("olMEGA_MobileSoftware_V2", Context.MODE_PRIVATE);
                 SharedPreferences.Editor editor = prefs.edit();
                 editor.putLong("AppRestartForFailedConnection", System.currentTimeMillis() + 20 * 1000);
                 editor.commit();
+
             }
-            if (requestCode == ActiviyRequestCode.DEVICE_ADMIN.ordinal()) {
+            if (requestCode == ActivityRequestCode.DEVICE_ADMIN.ordinal()) {
                 if (resultCode == Activity.RESULT_OK) {
                     Toast.makeText(MainActivity.this, "You have enabled the Admin Device features", Toast.LENGTH_SHORT).show();
                     checkIsDeviceOwner();
@@ -743,11 +850,10 @@ public class MainActivity extends AppCompatActivity {
                     Toast.makeText(MainActivity.this, "Problem to enable the Admin Device features", Toast.LENGTH_SHORT).show();
                 }
             }
-            else if (requestCode == ActiviyRequestCode.QuestionnaireActivity.ordinal()) { // && resultCode == Activity.RESULT_OK) {
-                automaticQuestTimer = Long.MIN_VALUE;
+            else if (requestCode == ActivityRequestCode.QuestionnaireActivity.ordinal()) { // && resultCode == Activity.RESULT_OK) {
                 questionnaireMotivation = QuestionnaireMotivation.manual;
                 controlService.Status().ResetAutomaticQuestionaireTimer();
-            } else if (requestCode == ActiviyRequestCode.PreferencesActivity.ordinal() && resultCode == Activity.RESULT_OK) {
+            } else if (requestCode == ActivityRequestCode.PreferencesActivity.ordinal() && resultCode == Activity.RESULT_OK) {
                 if (data.getBooleanExtra("disableDeviceAdmin", false)) {
                     try {
                         mDevicePolicyManager = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE);
@@ -770,7 +876,7 @@ public class MainActivity extends AppCompatActivity {
                     Intent intent = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
                     intent.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, new ComponentName(this, AdminReceiver.class));
                     intent.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "Device Admin for Kiosk Mode");
-                    startActivityForResult(intent, ActiviyRequestCode.DEVICE_ADMIN.ordinal());
+                    startActivityForResult(intent, ActivityRequestCode.DEVICE_ADMIN.ordinal());
                 }
                 controlService.Status().writePreferencesToLog();
                 if (data.getBooleanExtra("killAppAndService", false)) {
