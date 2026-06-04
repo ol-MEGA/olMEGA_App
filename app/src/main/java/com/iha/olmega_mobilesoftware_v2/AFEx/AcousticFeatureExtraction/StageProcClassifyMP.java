@@ -12,6 +12,7 @@ import java.util.HashMap;
 
 /**
  * Feature: Audio Classification using yamnet via Mediapipe
+ * Expects yamnet.tflite in assets
  * Example configuration:
  * <stage feature="StageProcClassifyMP" id="30" blocksize="15600 " hopsize="15600">
  *     <stage feature="StageFeatureWrite" id="31" prefix="CLASS" nfeatures="12"/>

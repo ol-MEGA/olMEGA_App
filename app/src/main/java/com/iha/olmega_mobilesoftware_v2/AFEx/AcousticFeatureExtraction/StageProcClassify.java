@@ -12,6 +12,7 @@ import java.util.HashMap;
 
 /**
  * Classifier with TensorFlow Lite (YAMNet)
+ * Expects yamnet.tflite and yemnet_class_map.txt in assets
  */
 public class StageProcClassify extends Stage {
 

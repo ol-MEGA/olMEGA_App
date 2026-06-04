@@ -35,6 +35,9 @@ import java.util.HashMap;
 
 import com.iha.olmega_mobilesoftware_v2.States;
 
+// The model is not available publicly!
+// If available, it's expected in assets.
+
 public class StageProcSpeakerID extends Stage {
 
     final static String LOG = "StageProcSpeakerID";
